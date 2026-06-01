@@ -1,0 +1,37 @@
+{
+  "name": "workflow-plugin-compute-service",
+  "version": "0.0.0",
+  "description": "Public service and node-service runtime adapter plugin for Workflow Compute.",
+  "author": "GoCodeAlone",
+  "license": "MIT",
+  "type": "external",
+  "tier": "community",
+  "private": false,
+  "minEngineVersion": "0.64.7",
+  "keywords": [
+    "compute",
+    "service",
+    "node-service",
+    "runtime-adapter"
+  ],
+  "homepage": "https://github.com/GoCodeAlone/workflow-plugin-compute-service",
+  "repository": "https://github.com/GoCodeAlone/workflow-plugin-compute-service",
+  "runtimeAdaptersRef": "runtime-adapters.json",
+  "dependencies": [
+    {
+      "name": "workflow-plugin-compute-core",
+      "constraint": ">=0.3.3"
+    },
+    {
+      "name": "workflow-plugin-compute-container",
+      "constraint": ">=0.1.0"
+    }
+  ],
+  "capabilities": {
+    "configProvider": false,
+    "moduleTypes": [],
+    "stepTypes": [],
+    "triggerTypes": []
+  },
+  "contracts": []
+}
