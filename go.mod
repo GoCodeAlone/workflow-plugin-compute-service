@@ -3,9 +3,9 @@ module github.com/GoCodeAlone/workflow-plugin-compute-service
 go 1.27.2
 
 require (
-	github.com/GoCodeAlone/workflow v0.93.1
+	github.com/GoCodeAlone/workflow v0.95.1
 	github.com/GoCodeAlone/workflow-plugin-compute-container v0.5.9
-	github.com/GoCodeAlone/workflow-plugin-compute-core v0.9.3
+	github.com/GoCodeAlone/workflow-plugin-compute-core v0.9.4
 )
 
 require (
