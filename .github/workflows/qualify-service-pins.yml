@@ -1,0 +1,293 @@
+# Temporary metadata qualification only. Never merge this workflow into main.
+name: Qualify Service dependency pins (temporary)
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, converted_to_draft]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qualification/service-workflow-core-container-v0961-v0121-v0511' &&
+      github.event.pull_request.base.sha == 'fddb84e3a750bc425b839d1bc102e4c966b55f6b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: fddb84e3a750bc425b839d1bc102e4c966b55f6b
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Resolve and verify exact triple dependency files
+        env:
+          BASE: fddb84e3a750bc425b839d1bc102e4c966b55f6b
+          TREE: fff0f9d045a69940fe823ba79cc97f6e8abe3cb7
+          FROZEN_TREE: 123195593a4ad319d38e215a08151be1ff67dd27
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GOWORK: off
+          GOENV: off
+          GOFLAGS: ''
+          GOTOOLCHAIN: local
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GOPRIVATE: ''
+          GONOPROXY: none
+          GONOSUMDB: none
+          GOVCS: '*:off'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=initial
+          mark() { stage="$1"; printf 'QUALIFICATION_STAGE %s\n' "$stage"; }
+          trap 'rc=$?; printf "::error::qualification refused stage=%s rc=%s line=%s\n" "$stage" "$rc" "$LINENO" >&2; exit "$rc"' ERR
+
+          # Diagnostics are bounded summaries of public module metadata only,
+          # never entire graphs, local replacement paths, or environment data.
+          summary() {
+            jq -c '
+              def safe: if . == null then null elif type != "string" then "<redacted>"
+                elif test("^[A-Za-z0-9][A-Za-z0-9._+/@-]{0,127}$") then .
+                else "<redacted>" end;
+              def req: {path:(.Path|safe),version:(.Version|safe)};
+              {
+                module:(.Module.Path|safe), go:(.Go|safe), toolchain:(.Toolchain|safe),
+                direct_count:([.Require[]? | select(.Indirect != true)]|length),
+                direct:([.Require[]? | select(.Indirect != true) | req]|sort_by(.path)|.[:8]),
+                replace_count:((.Replace // [])|length),
+                replace:([.Replace[]? | {old:(.Old|req),
+                  new:{path:(if .New.Version == null or .New.Version == "" then "<local redacted>"
+                             else (.New.Path|safe) end),version:(.New.Version|safe)}}]|.[:4]),
+                exclude_count:((.Exclude // [])|length),
+                exclude:([.Exclude[]? | req]|.[:4]),
+                retract_count:((.Retract // [])|length),
+                retract:([.Retract[]? | {low:(.Low|safe),high:(.High|safe)}]|.[:4])
+              }' "$1"
+          }
+          compare_file() {
+            local label="$1" expected="$2" actual="$3"
+            mark "$label"
+            if cmp -s "$expected" "$actual"; then return 0; fi
+            printf '::error::exact file comparison refused: %s\n' "$label" >&2
+            printf 'expected bytes=%s sha256=%s\n' "$(wc -c < "$expected")" "$(sha256sum "$expected" | awk '{print $1}')" >&2
+            printf 'observed bytes=%s sha256=%s\n' "$(wc -c < "$actual")" "$(sha256sum "$actual" | awk '{print $1}')" >&2
+            case "$actual" in
+              go.mod)
+                if go mod edit -json "$expected" > "$scratch/expected-diagnostic.json" &&
+                   go mod edit -json "$actual" > "$scratch/actual-diagnostic.json"; then
+                  printf 'expected requirements: ' >&2
+                  summary "$scratch/expected-diagnostic.json" >&2 || true
+                  printf 'observed requirements: ' >&2
+                  summary "$scratch/actual-diagnostic.json" >&2 || true
+                fi
+                ;;
+              go.sum)
+                printf 'expected lines=%s; observed lines=%s\n' "$(wc -l < "$expected")" "$(wc -l < "$actual")" >&2
+                printf 'observed selected module checksums (bounded):\n' >&2
+                awk '$1=="github.com/GoCodeAlone/workflow" ||
+                     $1=="github.com/GoCodeAlone/workflow-plugin-compute-core" ||
+                     $1=="github.com/GoCodeAlone/workflow-plugin-compute-container" {
+                       if (length($2)<=80 && length($3)==47 &&
+                           $2 ~ /^v[0-9A-Za-z.\/-]+$/ && $3 ~ /^h1:[A-Za-z0-9+\/=]+$/ && ++n<=8) print
+                     }' "$actual" >&2 || true
+                ;;
+            esac
+            exit 1
+          }
+
+          mark source-preflight
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$GITHUB_REPOSITORY" = GoCodeAlone/workflow-plugin-compute-service
+          test "$GITHUB_HEAD_REF" = qualification/service-workflow-core-container-v0961-v0121-v0511
+          [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          test "$(git hash-object go.mod)" = 6b875ad74fc9be925994b4cba21b704de2b540f9
+          test "$(git hash-object go.sum)" = 67f2b6ba608d758fb181c321d380c9de2a9b5970
+          test "$(git hash-object plugin.json)" = dbea4ceec58e00c1d31752a465c866ebe2ce61b4
+          test "$(git hash-object runtime-adapters.json)" = 35ece294e9159e906ef8be6ec02988bccdf6d53f
+          test "$(git hash-object plugin.contracts.json)" = eaeeab416e73a1b66307f9d916912dc99daf0390
+          test "$(git hash-object service/adapters.go)" = da1e9e8c0c73e7af62657250dba1d68fb9cf5050
+          test "$(git hash-object service/adapters_test.go)" = ff1018a96555eb75112f68f9c46715b91ab7b72d
+          # Service has no direct x/sys import (including its own tests).
+          # Dependency package tests are not direct imports of this module.
+          if grep -R -n --include='*.go' 'golang.org/x/sys' cmd internal service release_native_selection_test.go; then
+            printf '::error::unexpected direct x/sys source import\n' >&2; exit 1
+          fi
+          test "$(go version)" = 'go version go1.27.5 linux/amd64'
+          scratch=$(mktemp -d "$RUNNER_TEMP/service-pin.XXXXXXXX")
+          out="$RUNNER_TEMP/service-pin-receipt"
+          test ! -e "$out"
+          mkdir "$out" "$scratch/baseline" "$scratch/candidate" "$scratch/modcache" "$scratch/gocache" "$scratch/gotmp"
+          export GOMODCACHE="$scratch/modcache" GOCACHE="$scratch/gocache" GOTMPDIR="$scratch/gotmp"
+          mark baseline-archive
+          git archive "$BASE" | tar -x -C "$scratch/baseline"
+          git archive "$BASE" | tar -x -C "$scratch/candidate"
+          cp go.mod "$out/baseline.go.mod"
+          cp go.sum "$out/baseline.go.sum"
+
+          # Exact previously sealed source-only HOLD patch (three direct pins
+          # and existing CI/release cache-free validators). It is applied
+          # only to the isolated candidate; this harness never publishes it.
+          printf '%s' 'ZGlmZiAtLWdpdCBhLy5naXRodWIvd29ya2Zsb3dzL2NpLnltbCBiLy5naXRodWIvd29ya2Zsb3dzL2NpLnltbAppbmRleCA2YTY2MmE4NjQxNjYwYWFjZWI5MzNlMjQ0OGExNWZkZmFkYjhhOTgwLi44ZWRhOTQxMGE3ODM2NjgyZDg5MGU4ZGM3YWQxOWYzN2JhOTlhYTFiIDEwMDY0NAotLS0gYS8uZ2l0aHViL3dvcmtmbG93cy9jaS55bWwKKysrIGIvLmdpdGh1Yi93b3JrZmxvd3MvY2kueW1sCkBAIC0xNCw2ICsxNCw3IEBAIGpvYnM6CiAgICAgICAtIHVzZXM6IGFjdGlvbnMvc2V0dXAtZ29AdjYKICAgICAgICAgd2l0aDoKICAgICAgICAgICBnby12ZXJzaW9uLWZpbGU6IGdvLm1vZAorICAgICAgICAgIGNhY2hlOiBmYWxzZQogICAgICAgLSBydW46IGdvIGJ1aWxkIC4vLi4uCiAgICAgICAtIHJ1bjogZ28gdGVzdCAuLy4uLiAtdiAtcmFjZSAtY291bnQ9MQogICAgICAgLSBydW46IGdvIHZldCAuLy4uLgpAQCAtMjcsMTEgKzI4LDE0IEBAIGpvYnM6CiAgICAgICAtIHVzZXM6IGFjdGlvbnMvc2V0dXAtZ29AdjYKICAgICAgICAgd2l0aDoKICAgICAgICAgICBnby12ZXJzaW9uLWZpbGU6IGdvLm1vZAotICAgICAgLSB1c2VzOiBHb0NvZGVBbG9uZS9zZXR1cC13ZmN0bEBkZDFlNWQ2ZjdmOTkyMjNmYWE4NzFjOTEzZjliMTRmOTE2NWNkYmFjICMgdjEuMi4wCisgICAgICAgICAgY2FjaGU6IGZhbHNlCisgICAgICAtIHVzZXM6IEdvQ29kZUFsb25lL3NldHVwLXdmY3RsQDJlMDkxNWNjNTJkYzA1MGJkMDA0ZGQyMTE2ZWUxNTFmNWMyNDNkZTcgIyB2MS4zLjAKICAgICAgICAgd2l0aDoKLSAgICAgICAgICB2ZXJzaW9uOiB2MC45NS4xCisgICAgICAgICAgdmVyc2lvbjogdjAuOTYuMQogICAgICAgICAgIGluc3RhbGwtZGlyOiAke3sgcnVubmVyLnRlbXAgfX0vc2VydmljZS13ZmN0bAotICAgICAgICAgIGV4cGVjdGVkLXNoYTI1NjogMGNmZTgxYTAzMTYzMTcxZTY5NzkxYjlkNTJlZjI4MzZlMjc0ZDllMGU3MTNmOWM0NzZiZDI5NWIwMjgzNGIxYyAjIGxpbnV4LWFtZDY0CisgICAgICAgICAgZXhwZWN0ZWQtc2hhMjU2OiBkYzc3MzFjZGUzYWVjZWVhOTFmY2YzZmI4MjVlZTEzYTMxZTNhNTE4YWU1ZDNmMDBkOGFiOTU2ZWU2N2RiMWExICMgbGludXgtYW1kNjQKKyAgICAgICAgICB1c2UtY2FjaGU6ICdmYWxzZScKKyAgICAgICAgICBza2lwLXVwZGF0ZTogdHJ1ZQogICAgICAgLSBuYW1lOiBWYWxpZGF0ZSBwbHVnaW4gY29udHJhY3QKICAgICAgICAgcnVuOiB8CiAgICAgICAgICAgc2V0IC1ldW8gcGlwZWZhaWwKZGlmZiAtLWdpdCBhLy5naXRodWIvd29ya2Zsb3dzL3JlbGVhc2UueW1sIGIvLmdpdGh1Yi93b3JrZmxvd3MvcmVsZWFzZS55bWwKaW5kZXggZjcxMjU0NzdiMWI3YTAwNDM4NDUyNWMxMTU4MDQ2M2VlNGJlNzM0NC4uZjZlODMxYjAzMDI5OTcxYzQ5NTQzMjdiYWU3YThkMThlYTFkYzY2ZiAxMDA2NDQKLS0tIGEvLmdpdGh1Yi93b3JrZmxvd3MvcmVsZWFzZS55bWwKKysrIGIvLmdpdGh1Yi93b3JrZmxvd3MvcmVsZWFzZS55bWwKQEAgLTE1LDExICsxNSwxNCBAQCBqb2JzOgogICAgICAgLSB1c2VzOiBhY3Rpb25zL3NldHVwLWdvQHY2CiAgICAgICAgIHdpdGg6CiAgICAgICAgICAgZ28tdmVyc2lvbi1maWxlOiBnby5tb2QKLSAgICAgIC0gdXNlczogR29Db2RlQWxvbmUvc2V0dXAtd2ZjdGxAZGQxZTVkNmY3Zjk5MjIzZmFhODcxYzkxM2Y5YjE0ZjkxNjVjZGJhYyAjIHYxLjIuMAorICAgICAgICAgIGNhY2hlOiBmYWxzZQorICAgICAgLSB1c2VzOiBHb0NvZGVBbG9uZS9zZXR1cC13ZmN0bEAyZTA5MTVjYzUyZGMwNTBiZDAwNGRkMjExNmVlMTUxZjVjMjQzZGU3ICMgdjEuMy4wCiAgICAgICAgIHdpdGg6Ci0gICAgICAgICAgdmVyc2lvbjogdjAuOTUuMQorICAgICAgICAgIHZlcnNpb246IHYwLjk2LjEKICAgICAgICAgICBpbnN0YWxsLWRpcjogJHt7IHJ1bm5lci50ZW1wIH19L3NlcnZpY2Utd2ZjdGwKLSAgICAgICAgICBleHBlY3RlZC1zaGEyNTY6IDBjZmU4MWEwMzE2MzE3MWU2OTc5MWI5ZDUyZWYyODM2ZTI3NGQ5ZTBlNzEzZjljNDc2YmQyOTViMDI4MzRiMWMgIyBsaW51eC1hbWQ2NAorICAgICAgICAgIGV4cGVjdGVkLXNoYTI1NjogZGM3NzMxY2RlM2FlY2VlYTkxZmNmM2ZiODI1ZWUxM2EzMWUzYTUxOGFlNWQzZjAwZDhhYjk1NmVlNjdkYjFhMSAjIGxpbnV4LWFtZDY0CisgICAgICAgICAgdXNlLWNhY2hlOiAnZmFsc2UnCisgICAgICAgICAgc2tpcC11cGRhdGU6IHRydWUKICAgICAgIC0gbmFtZTogVmFsaWRhdGUgcGx1Z2luIGNvbnRyYWN0IGZvciBwdWJsaXNoCiAgICAgICAgIHJ1bjogfAogICAgICAgICAgIHNldCAtZXVvIHBpcGVmYWlsCmRpZmYgLS1naXQgYS9nby5tb2QgYi9nby5tb2QKaW5kZXggNmI4NzVhZDc0ZmM5YmU5MjU5OTRiNGNiYTIxYjcwNGRlMmI1NDBmOS4uYWM5NmM4ZDQzOGYxMzFjMmZkNzlkY2UwNDA4ZmY5ZDkwODM2YTc1MyAxMDA2NDQKLS0tIGEvZ28ubW9kCisrKyBiL2dvLm1vZApAQCAtMyw5ICszLDkgQEAgbW9kdWxlIGdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLWNvbXB1dGUtc2VydmljZQogZ28gMS4yNy4yCiAKIHJlcXVpcmUgKAotCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3cgdjAuOTUuMQotCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLWNvbXB1dGUtY29udGFpbmVyIHYwLjUuOQotCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLWNvbXB1dGUtY29yZSB2MC4xMC4wCisJZ2l0aHViLmNvbS9Hb0NvZGVBbG9uZS93b3JrZmxvdyB2MC45Ni4xCisJZ2l0aHViLmNvbS9Hb0NvZGVBbG9uZS93b3JrZmxvdy1wbHVnaW4tY29tcHV0ZS1jb250YWluZXIgdjAuNS4xMQorCWdpdGh1Yi5jb20vR29Db2RlQWxvbmUvd29ya2Zsb3ctcGx1Z2luLWNvbXB1dGUtY29yZSB2MC4xMi4xCiApCiAKIHJlcXVpcmUgKAo=' | base64 -d > "$out/source-input.patch"
+          printf '%s  %s\n' 1b3a331707234d85cda47dd8c197195ac3ecba49c8e6c1bb2c494a5ff3f93752 "$out/source-input.patch" | sha256sum -c -
+          mark frozen-patch-apply
+          git -C "$scratch/candidate" apply --check "$out/source-input.patch"
+          git -C "$scratch/candidate" apply "$out/source-input.patch"
+          test "$(git -C "$scratch/candidate" hash-object go.mod)" = ac96c8d438f131c2fd79dce0408ff9d90836a753
+          test "$(git -C "$scratch/candidate" hash-object go.sum)" = 67f2b6ba608d758fb181c321d380c9de2a9b5970
+          test "$(git -C "$scratch/candidate" hash-object .github/workflows/ci.yml)" = 8eda9410a7836682d890e8dc7ad19f37ba99aa1b
+          test "$(git -C "$scratch/candidate" hash-object .github/workflows/release.yml)" = f6e831b03029971c4954327bae7a8d18ea1dc66f
+          # Independently reconstruct the exact frozen tree in a scratch
+          # index against the checked-out base, without changing its index.
+          mark frozen-tree-reconstruction
+          (
+            export GIT_INDEX_FILE="$scratch/frozen.index"
+            git read-tree "$BASE"
+            git --work-tree="$scratch/candidate" add -- go.mod .github/workflows/ci.yml .github/workflows/release.yml
+            test "$(git write-tree)" = "$FROZEN_TREE"
+          )
+
+          cd "$scratch/baseline"
+          mark baseline-graph
+          go mod graph > "$out/baseline.graph"
+          mark baseline-list
+          go list -mod=readonly -m all > "$out/baseline.list"
+          compare_file baseline-mod "$out/baseline.go.mod" go.mod
+          compare_file baseline-sum "$out/baseline.go.sum" go.sum
+          mark baseline-requirements
+          go mod edit -json > "$out/baseline.requirements.json"
+          mark baseline-direct-contract
+          jq -e '.Module.Path == "github.com/GoCodeAlone/workflow-plugin-compute-service" and
+            .Go == "1.27.2" and .Toolchain == null and
+            .Replace == null and .Exclude == null and .Retract == null and
+            ([.Require[] | select(.Indirect != true) | {Path,Version}] | sort_by(.Path)) ==
+              ([{Path:"github.com/GoCodeAlone/workflow",Version:"v0.95.1"},
+                {Path:"github.com/GoCodeAlone/workflow-plugin-compute-core",Version:"v0.10.0"},
+                {Path:"github.com/GoCodeAlone/workflow-plugin-compute-container",Version:"v0.5.9"}] | sort_by(.Path))' "$out/baseline.requirements.json" >/dev/null
+          mark baseline-xsys-authority
+          jq -e '[.Require[] | select(.Path == "golang.org/x/sys")] ==
+            [{Path:"golang.org/x/sys",Version:"v0.50.0",Indirect:true}]' "$out/baseline.requirements.json" >/dev/null
+          grep -Fx 'golang.org/x/sys v0.50.0' "$out/baseline.list"
+          grep -Fx 'golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=' "$out/baseline.go.sum"
+          grep -Fx 'golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=' "$out/baseline.go.sum"
+
+          cd "$scratch/candidate"
+          mark candidate-tidy
+          go mod tidy
+          cp go.mod "$out/candidate.go.mod"
+          cp go.sum "$out/candidate.go.sum"
+          mark candidate-tidy-clean
+          go mod tidy -diff
+          compare_file post-tidy-mod "$out/candidate.go.mod" go.mod
+          compare_file post-tidy-sum "$out/candidate.go.sum" go.sum
+          mark candidate-graph
+          go mod graph > "$out/candidate.graph"
+          mark candidate-list
+          go list -mod=readonly -m all > "$out/candidate.list"
+          mark candidate-packages
+          go list -mod=readonly -deps ./... > "$out/candidate.packages"
+          test -s "$out/candidate.packages"
+          mark candidate-mod-verify
+          go mod verify
+          compare_file post-verify-mod "$out/candidate.go.mod" go.mod
+          compare_file post-verify-sum "$out/candidate.go.sum" go.sum
+          mark candidate-requirements
+          go mod edit -json > "$out/candidate.requirements.json"
+          mark direct-requirements-contract
+          if ! jq -e --slurpfile base "$out/baseline.requirements.json" '
+            .Module == $base[0].Module and .Go == "1.27.2" and
+            .Toolchain == $base[0].Toolchain and .Replace == $base[0].Replace and
+            .Exclude == $base[0].Exclude and .Retract == $base[0].Retract and
+            ([.Require[] | select(.Indirect != true) | {Path,Version}] | sort_by(.Path)) ==
+              ([{Path:"github.com/GoCodeAlone/workflow",Version:"v0.96.1"},
+                {Path:"github.com/GoCodeAlone/workflow-plugin-compute-core",Version:"v0.12.1"},
+                {Path:"github.com/GoCodeAlone/workflow-plugin-compute-container",Version:"v0.5.11"}] | sort_by(.Path))
+          ' "$out/candidate.requirements.json" >/dev/null; then
+            printf '::error::qualification refused stage=direct-requirements-contract\n' >&2
+            printf 'expected direct: Workflow v0.96.1, Core v0.12.1, Container v0.5.11, existing x/sys v0.50.0 remains indirect, Go 1.27.2; other module controls equal baseline\n' >&2
+            printf 'baseline requirements: ' >&2
+            summary "$out/baseline.requirements.json" >&2 || true
+            printf 'candidate requirements: ' >&2
+            summary "$out/candidate.requirements.json" >&2 || true
+            exit 1
+          fi
+          mark candidate-xsys-authority
+          jq -e '[.Require[] | select(.Path == "golang.org/x/sys")] ==
+            [{Path:"golang.org/x/sys",Version:"v0.50.0",Indirect:true}]' "$out/candidate.requirements.json" >/dev/null
+          mark selected-build-list
+          grep -Fx 'github.com/GoCodeAlone/workflow v0.96.1' "$out/candidate.list"
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-core v0.12.1' "$out/candidate.list"
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-container v0.5.11' "$out/candidate.list"
+          grep -Fx 'golang.org/x/sys v0.50.0' "$out/candidate.list"
+          mark independent-selected-checksums
+          grep -Fx 'github.com/GoCodeAlone/workflow v0.96.1 h1:4yT9l42WLRBrYDzd0ptyNlbo3yEMLhptTB+riRi+iAU=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow v0.96.1/go.mod h1:64xyB9FoBZ1BfSE0YPRFsdrp0WImcLBCYyNhGZrAnnY=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-core v0.12.1 h1:0QKc4+QkMigpVOsCLNtA2qsCalVTNNR7qBlhT8JtxPg=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-core v0.12.1/go.mod h1:85N+8QZUF3qHl3NibVPUEuDJmCdUaj5yOXMmv/aQZU4=' go.sum
+          grep -Fx 'golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=' go.sum
+          grep -Fx 'golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-container v0.5.11 h1:Sj5aNvTxL9Y7eHMEFotogyylFxpI1Hkxcetq/SZKSBs=' go.sum
+          grep -Fx 'github.com/GoCodeAlone/workflow-plugin-compute-container v0.5.11/go.mod h1:+ArlDBmQwSK9L5g8RGpaoIkZlzGg1dyYgHxDA9lJ2jQ=' go.sum
+          mark workflow-origin
+          go mod download -json github.com/GoCodeAlone/workflow@v0.96.1 |
+            jq -e '{Path, Version, Sum, GoModSum, Origin} |
+              select(.Path == "github.com/GoCodeAlone/workflow" and .Version == "v0.96.1" and
+                .Sum == "h1:4yT9l42WLRBrYDzd0ptyNlbo3yEMLhptTB+riRi+iAU=" and
+                .GoModSum == "h1:64xyB9FoBZ1BfSE0YPRFsdrp0WImcLBCYyNhGZrAnnY=" and
+                .Origin.VCS == "git" and .Origin.URL == "https://github.com/GoCodeAlone/workflow" and
+                .Origin.Ref == "refs/tags/v0.96.1" and .Origin.Hash == "e3ee774a48eeb23507403c817ca42f8d9283007c")' > "$out/workflow-origin.json"
+          mark core-origin
+          go mod download -json github.com/GoCodeAlone/workflow-plugin-compute-core@v0.12.1 |
+            jq -e '{Path, Version, Sum, GoModSum, Origin} |
+              select(.Path == "github.com/GoCodeAlone/workflow-plugin-compute-core" and .Version == "v0.12.1" and
+                .Sum == "h1:0QKc4+QkMigpVOsCLNtA2qsCalVTNNR7qBlhT8JtxPg=" and
+                .GoModSum == "h1:85N+8QZUF3qHl3NibVPUEuDJmCdUaj5yOXMmv/aQZU4=" and
+                .Origin.VCS == "git" and .Origin.URL == "https://github.com/GoCodeAlone/workflow-plugin-compute-core" and
+                .Origin.Ref == "refs/tags/v0.12.1" and .Origin.Hash == "ec6688c79268fa9f7a4c8354cd437c3b8e5d1f0f")' > "$out/core-origin.json"
+          mark container-origin
+          go mod download -json github.com/GoCodeAlone/workflow-plugin-compute-container@v0.5.11 |
+            jq -e '{Path, Version, Sum, GoModSum, Origin} |
+              select(.Path == "github.com/GoCodeAlone/workflow-plugin-compute-container" and .Version == "v0.5.11" and
+                .Sum == "h1:Sj5aNvTxL9Y7eHMEFotogyylFxpI1Hkxcetq/SZKSBs=" and
+                .GoModSum == "h1:+ArlDBmQwSK9L5g8RGpaoIkZlzGg1dyYgHxDA9lJ2jQ=" and
+                .Origin.VCS == "git" and .Origin.URL == "https://github.com/GoCodeAlone/workflow-plugin-compute-container" and
+                .Origin.Ref == "refs/tags/v0.5.11" and .Origin.Hash == "70fb3ff5c2851acea46f395d1e26b277a62917e6")' > "$out/container-origin.json"
+          compare_file post-origin-mod "$out/candidate.go.mod" go.mod
+          compare_file post-origin-sum "$out/candidate.go.sum" go.sum
+          test "$(git hash-object plugin.json)" = dbea4ceec58e00c1d31752a465c866ebe2ce61b4
+          test "$(git hash-object runtime-adapters.json)" = 35ece294e9159e906ef8be6ec02988bccdf6d53f
+          compare_file unchanged-plugin-manifest "$scratch/baseline/plugin.json" plugin.json
+          compare_file unchanged-runtime-adapters "$scratch/baseline/runtime-adapters.json" runtime-adapters.json
+          compare_file unchanged-contracts "$scratch/baseline/plugin.contracts.json" plugin.contracts.json
+          compare_file unchanged-adapter "$scratch/baseline/service/adapters.go" service/adapters.go
+          compare_file unchanged-adapter-tests "$scratch/baseline/service/adapters_test.go" service/adapters_test.go
+          mark final-artifact-receipt
+          cd "$out"
+          for f in go.mod go.sum; do
+            rc=0
+            diff -u --label "baseline/$f" --label "candidate/$f" "baseline.$f" "candidate.$f" > "$f.diff" || rc=$?
+            test "$rc" -eq 1
+          done
+          printf 'base=%s\ntree=%s\nfrozen_tree=%s\nsource_patch_sha=%s\npr_head=%s\nworkflow_sha=%s\nrun=%s\nattempt=%s\ngo=1.27.5\n' \
+            "$BASE" "$TREE" "$FROZEN_TREE" 1b3a331707234d85cda47dd8c197195ac3ecba49c8e6c1bb2c494a5ff3f93752 \
+            "$PR_HEAD" "$WORKFLOW_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > receipt.txt
+          sha256sum source-input.patch baseline.go.mod baseline.go.sum baseline.graph baseline.list baseline.requirements.json \
+            candidate.go.mod candidate.go.sum candidate.graph candidate.list candidate.packages candidate.requirements.json \
+            go.mod.diff go.sum.diff workflow-origin.json core-origin.json container-origin.json receipt.txt > checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: service-dependency-pin-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/service-pin-receipt/
+          if-no-files-found: error
+          retention-days: 3
