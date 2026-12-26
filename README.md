@@ -9,6 +9,14 @@ implementation behind.
 
 ## Release preflight
 
+For the Core v0.10.0 dependency-only update, the proposed next patch tag is
+`v0.1.4`. Service and node-service adapters do not advertise or activate the
+optional lease-attempt binding capability. The current Container v0.5.9 pin,
+service-run contracts, engine/provider compatibility constraints, and
+host-owned service-session lifecycle remain unchanged. Host negotiation,
+durable assignment authority, and managed-runtime renewal are separate
+qualification gates.
+
 Keep the checked-in manifest and executable development version at
 `0.0.0`; the existing GoReleaser workflow stamps both from the actual
 release tag. Engine and provider compatibility constraints remain unchanged.
